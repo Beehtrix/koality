@@ -579,6 +579,12 @@ class TestRunCommand:
             def run(self) -> list[object]:
                 return []
 
+            def __enter__(self) -> "DummyExecutor":
+                return self
+
+            def __exit__(self, *_: object) -> None:
+                return None
+
         monkeypatch.setattr("koality.cli.CheckExecutor", DummyExecutor)
 
         result = runner.invoke(cli, ["run", "--config_path", str(config_path)])
@@ -586,6 +592,39 @@ class TestRunCommand:
         assert result.exit_code == 0
         assert captured["config_verbose"] is True
         assert captured["verbose"] is None
+
+    def test_a_second_run_of_a_failing_config_attaches_its_file_again(
+        self, runner: CliRunner, tmp_path: Path
+    ) -> None:
+        """The executor is closed after the run, so an in-process second run attaches the file too.
+
+        A failed check raises SystemExit in ``run``'s frame; its traceback, kept by CliRunner,
+        kept the executor and its connection alive (https://github.com/ottogroup/koality/issues/736).
+        """
+        database = tmp_path / "shop.duckdb"
+        with duckdb.connect(str(database)) as connection:
+            connection.execute("CREATE OR REPLACE TABLE orders AS SELECT 1 AS id")
+        config_path = tmp_path / "failing_config.yaml"
+        config_path.write_text(
+            dedent(f"""\
+            name: failing_config
+            database_setup: "ATTACH '{database}' AS shop"
+            database_accessor: shop
+
+            check_bundles:
+              - name: test_bundle
+                checks:
+                  - check_type: CountCheck
+                    table: orders
+                    check_column: "*"
+                    lower_threshold: 5
+            """),
+        )
+
+        results = [runner.invoke(cli, ["run", "--config_path", str(config_path)]) for _ in range(2)]
+
+        assert [result.exit_code for result in results] == [1, 1], [result.output for result in results]
+        assert "already attached" not in results[1].output
 
 
 class TestOverwrites:

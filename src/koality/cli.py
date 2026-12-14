@@ -503,7 +503,11 @@ def run(
             masked_values=variables.values(),
             progress=progress,
         )
-        _run_and_report(check_executor, report_format, output, days)
+        # Closed before the exit code raises: a caller that keeps the SystemExit (CliRunner's exc_info, an
+        # orchestrator) kept the connection and the files database_setup attached
+        # (https://github.com/ottogroup/koality/issues/736)
+        with check_executor:
+            _run_and_report(check_executor, report_format, output, days)
     except click.UsageError:
         raise
     except click.ClickException as e:
